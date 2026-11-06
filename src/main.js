@@ -49,10 +49,10 @@ let painterColor = PAINTER_COLOR_UNCLAIMED;
 let painterEnabled = false;
 let painterCycle = true;
 // Default Alliance config:
-let allianceMode = false;
-let alliance1Factions = [1, 2, 3];
+let allianceMode = true;
+let alliance1Factions = [1, 3, 6];
 let alliance1ColorIndex = 1;
-let alliance2ColorIndex = 6;
+let alliance2ColorIndex = 4;
 // History Viewer variables:
 let historyViewerEnabled = false;
 let historySnapshotsData = null;

@@ -45,15 +45,46 @@
         <input type="checkbox" class="leaflet-control-layers-selector" id="history-viewer-checkbox"/> <span>History Viewer</span>
       </label>
       <section class="hidden">
-        <label>Select Dataset:<br>
-          <select id="history-dataset-dropdown">
-            <option value="2025-04-30">2025-04-30 War</option>
-          </select>
-        </label>
-        <label>Select Snapshot:<br><select id="history-snapshot-dropdown"></select></label>
-        <button id="history-load-previous-button">&lt; Previous</button>
-        <button id="history-load-next-button">Next &gt;</button>
-        <label>Press <kbd>,</kbd> for back and <kbd>.</kbd> for forward.</label>
+        <div class="history-row">
+          <label for="history-dataset-dropdown">Select War:</label>
+          <div class="history-dataset-controls">
+            <select id="history-dataset-dropdown" disabled>
+              <option value="">Loading wars...</option>
+            </select>
+            <button type="button" id="history-refresh-button" title="Refresh wars and snapshots">&#x21bb;</button>
+          </div>
+        </div>
+        <div class="history-row">
+          <div class="history-snapshot-header">
+            <label for="history-snapshot-dropdown">Snapshot:</label>
+            <span id="history-snapshot-counter">0 / 0</span>
+          </div>
+          <select id="history-snapshot-dropdown" disabled></select>
+          <input type="range" id="history-timeline-slider" min="0" max="0" value="0" disabled />
+        </div>
+        <div class="history-transport">
+          <button type="button" id="history-first-button" title="First snapshot" disabled>|&lt;</button>
+          <button type="button" id="history-load-previous-button" title="Previous snapshot (,)" disabled>&lt;</button>
+          <button type="button" id="history-play-pause-button" title="Play / Pause (Space)" disabled>&#x25b6; Play</button>
+          <button type="button" id="history-load-next-button" title="Next snapshot (.)" disabled>&gt;</button>
+          <button type="button" id="history-last-button" title="Latest snapshot" disabled>&gt;|</button>
+        </div>
+        <div class="history-playback-options">
+          <label class="history-speed-label" for="history-speed-dropdown">Speed:
+            <select id="history-speed-dropdown">
+              <option value="1500">0.5x</option>
+              <option value="750" selected>1x</option>
+              <option value="350">2x</option>
+              <option value="150">4x</option>
+              <option value="75">8x</option>
+            </select>
+          </label>
+          <label class="history-loop-label">
+            <input type="checkbox" id="history-loop-checkbox" /> Loop
+          </label>
+        </div>
+        <div id="history-status" class="history-status"></div>
+        <div class="history-shortcuts">Press <kbd>,</kbd> / <kbd>.</kbd> to step, <kbd>Space</kbd> to play/pause.</div>
       </section>
     </history-viewer>
   </body>

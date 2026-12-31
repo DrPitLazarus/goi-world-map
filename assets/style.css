@@ -41,3 +41,107 @@ body {
 #painter-latest-state {
   width: 100%;
 }
+
+history-viewer > section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+  max-width: 260px;
+}
+
+history-viewer > section.hidden {
+  display: none;
+}
+
+.history-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.history-dataset-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+#history-dataset-dropdown {
+  flex: 1;
+  min-width: 0;
+}
+
+#history-refresh-button {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+
+.history-snapshot-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+#history-snapshot-counter {
+  font-size: 0.85em;
+  color: #555;
+  font-variant-numeric: tabular-nums;
+}
+
+#history-snapshot-dropdown {
+  width: 100%;
+}
+
+#history-timeline-slider {
+  width: 100%;
+  margin: 2px 0 0;
+  cursor: pointer;
+}
+
+.history-transport {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.history-transport button {
+  padding: 2px 6px;
+  cursor: pointer;
+}
+
+#history-play-pause-button {
+  flex: 1;
+  font-weight: 600;
+}
+
+.history-playback-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+history-viewer .history-speed-label,
+history-viewer .history-loop-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+}
+
+.history-status {
+  font-size: 0.85em;
+  color: #444;
+  min-height: 1.1em;
+}
+
+.history-status.history-status-error {
+  color: #a40000;
+}
+
+.history-shortcuts {
+  font-size: 0.8em;
+  color: #555;
+}

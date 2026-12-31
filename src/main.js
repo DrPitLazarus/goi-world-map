@@ -4,6 +4,11 @@ import terrBounds from "./territory_bounds";
 import terrMeta from "./territory_meta";
 import factions from "./factions";
 import monumentData from "./monuments";
+import {
+  TERRITORY_STATES_API_URL,
+  createHistoryStore,
+  isWarActive,
+} from "./history_store";
 import assetMap from "../assets/map_compressed.png";
 import assetMonumentIcon from "../assets/monuments/monument-icon.png";
 
@@ -54,11 +59,12 @@ let alliance1Factions = [1, 3, 6];
 let alliance1ColorIndex = 1;
 let alliance2ColorIndex = 4;
 // History Viewer variables:
+const historyStore = createHistoryStore();
 let historyViewerEnabled = false;
-let historySnapshotsData = null;
-let historySnapshotDropdown = document.querySelector("#history-snapshot-dropdown");
+let stopHistoryPlayback = () => {};
 let historyKeyPrevious = ",";
 let historyKeyNext = ".";
+let latestLiveSnapshot = null;
 
 // add setInteractivity to layer
 // https://github.com/Leaflet/Leaflet/issues/5442#issuecomment-424014428
@@ -141,12 +147,12 @@ let overlayMaps = {
 
 // extend the normal layer control to add territory bounds painter
 L.Control.Layers.Custom = L.Control.Layers.extend({
-  _initLayout: async function () {
+  _initLayout: function () {
     L.Control.Layers.prototype._initLayout.call(this);
     L.DomUtil.create("div", "leaflet-control-layers-separator", this._section);
     let painterElement = createTerritoryBoundsPainterElement();
     let allianceElement = createAllianceConfigElement();
-    let historyViewerElement = await createHistoryViewerElement();
+    let historyViewerElement = createHistoryViewerElement();
 
     // last step: move the element into the layer control
     this._section.appendChild(painterElement);
@@ -187,7 +193,10 @@ function createTerritoryBoundsPainterElement() {
   painterReset.addEventListener("click", resetAllTerritoriesPaint);
 
   let painterLatestState = document.querySelector("#painter-latest-state");
-  painterLatestState.addEventListener("click", paintTerritoriesFromApi);
+  painterLatestState.addEventListener("click", () => {
+    stopHistoryPlayback();
+    paintTerritoriesFromApi();
+  });
 
   let painterPaintAll = document.querySelector("#paint-all");
   painterPaintAll.addEventListener("click", () => {
@@ -290,75 +299,449 @@ function createAllianceConfigElement() {
   return element;
 }
 
-async function createHistoryViewerElement() {
-  let baseApiUrl = "https://goi-library.drpitlazar.us/api/territory-states";
+function createHistoryViewerElement() {
   let historyViewerDiv = document.querySelector("history-viewer");
   let historySectionDiv = document.querySelector("history-viewer > section");
   let historyCheckbox = document.querySelector("#history-viewer-checkbox");
-  historyCheckbox.addEventListener("change", (e) => {
-    historyViewerEnabled = e.target.checked;
-  });
-  let historyLoadPreviousButton = document.querySelector("#history-load-previous-button");
-  let historyLoadNextButton = document.querySelector("#history-load-next-button");
+  let datasetDropdown = document.querySelector("#history-dataset-dropdown");
+  let refreshButton = document.querySelector("#history-refresh-button");
+  let snapshotDropdown = document.querySelector("#history-snapshot-dropdown");
+  let snapshotCounter = document.querySelector("#history-snapshot-counter");
+  let timelineSlider = document.querySelector("#history-timeline-slider");
+  let firstButton = document.querySelector("#history-first-button");
+  let prevButton = document.querySelector("#history-load-previous-button");
+  let playPauseButton = document.querySelector("#history-play-pause-button");
+  let nextButton = document.querySelector("#history-load-next-button");
+  let lastButton = document.querySelector("#history-last-button");
+  let speedDropdown = document.querySelector("#history-speed-dropdown");
+  let loopCheckbox = document.querySelector("#history-loop-checkbox");
+  let statusDiv = document.querySelector("#history-status");
+
+  // Prevent map dragging/zooming when interacting with history controls or scrubbing.
+  L.DomEvent.disableClickPropagation(historyViewerDiv);
+  L.DomEvent.disableScrollPropagation(historyViewerDiv);
+  for (let evt of ["mousedown", "pointerdown", "touchstart"]) {
+    timelineSlider.addEventListener(evt, (e) => e.stopPropagation());
+  }
+
+  let wars = [];
+  let selectedWarId = null;
+  let currentSnapshots = [];
+  let currentIndex = -1;
+  let isPlaying = false;
+  let playbackTimer = null;
+  let isLoading = false;
+  let loadRequestId = 0;
+
+  function setStatus(message, isError = false) {
+    statusDiv.textContent = message;
+    statusDiv.classList.toggle("history-status-error", isError);
+  }
+
+  function getSelectedWar() {
+    return wars.find((w) => w.id === selectedWarId) ?? null;
+  }
+
+  function getPlaybackDelayMs() {
+    return Number.parseInt(speedDropdown.value, 10) || 750;
+  }
+
+  function updateControlsState() {
+    let total = currentSnapshots.length;
+    let hasSnapshots = total > 0 && currentIndex >= 0;
+
+    datasetDropdown.disabled = isLoading || wars.length === 0;
+    refreshButton.disabled = isLoading;
+    snapshotDropdown.disabled = isLoading || total === 0;
+    timelineSlider.disabled = isLoading || total <= 1;
+    timelineSlider.max = String(Math.max(0, total - 1));
+    timelineSlider.value = String(hasSnapshots ? currentIndex : 0);
+
+    if (hasSnapshots && snapshotDropdown.selectedIndex !== currentIndex) {
+      snapshotDropdown.selectedIndex = currentIndex;
+    }
+
+    snapshotCounter.textContent = hasSnapshots
+      ? `${currentIndex + 1} / ${total}`
+      : "0 / 0";
+
+    firstButton.disabled = isLoading || !hasSnapshots || currentIndex <= 0;
+    prevButton.disabled = isLoading || !hasSnapshots || currentIndex <= 0;
+    playPauseButton.disabled = isLoading || total < 2;
+    nextButton.disabled =
+      isLoading || !hasSnapshots || currentIndex >= total - 1;
+    lastButton.disabled =
+      isLoading || !hasSnapshots || currentIndex >= total - 1;
+
+    playPauseButton.textContent = isPlaying ? "\u23F8 Pause" : "\u25B6 Play";
+    playPauseButton.setAttribute("aria-pressed", String(isPlaying));
+  }
+
+  function stopPlayback() {
+    if (playbackTimer !== null) {
+      window.clearTimeout(playbackTimer);
+      playbackTimer = null;
+    }
+    if (isPlaying) {
+      isPlaying = false;
+      updateControlsState();
+    }
+  }
+  stopHistoryPlayback = stopPlayback;
+
+  function selectSnapshotAtIndex(index) {
+    if (currentSnapshots.length === 0) return;
+    let clamped = Math.max(0, Math.min(index, currentSnapshots.length - 1));
+    currentIndex = clamped;
+    let snapshot = currentSnapshots[clamped];
+    applyTerritoryStates(snapshot.results, {
+      createdAt: snapshot.createdAt,
+      submissionId: snapshot.submissionId,
+      isHistoric: true,
+    });
+    updateControlsState();
+  }
+
+  function scheduleNextPlaybackTick() {
+    if (playbackTimer !== null) {
+      window.clearTimeout(playbackTimer);
+      playbackTimer = null;
+    }
+    if (!isPlaying) return;
+
+    playbackTimer = window.setTimeout(() => {
+      playbackTimer = null;
+      if (!historyViewerEnabled || !isPlaying || currentSnapshots.length === 0) {
+        stopPlayback();
+        return;
+      }
+      if (currentIndex + 1 < currentSnapshots.length) {
+        selectSnapshotAtIndex(currentIndex + 1);
+        scheduleNextPlaybackTick();
+      } else if (loopCheckbox.checked) {
+        selectSnapshotAtIndex(0);
+        scheduleNextPlaybackTick();
+      } else {
+        stopPlayback();
+      }
+    }, getPlaybackDelayMs());
+  }
+
+  function startPlayback() {
+    if (isLoading || currentSnapshots.length < 2) return;
+    if (currentIndex >= currentSnapshots.length - 1) {
+      selectSnapshotAtIndex(0);
+    }
+    isPlaying = true;
+    updateControlsState();
+    scheduleNextPlaybackTick();
+  }
+
+  function togglePlayback() {
+    if (isPlaying) {
+      stopPlayback();
+    } else {
+      startPlayback();
+    }
+  }
+
+  function renderWarsDropdown(preferredWarId = null) {
+    let fragment = document.createDocumentFragment();
+    if (wars.length === 0) {
+      let opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "No wars available";
+      fragment.appendChild(opt);
+      selectedWarId = null;
+    } else {
+      for (let war of wars) {
+        let opt = document.createElement("option");
+        opt.value = war.id;
+        let activeLabel = isWarActive(war) ? " (Active)" : "";
+        opt.textContent = `${war.id} War${activeLabel}`;
+        fragment.appendChild(opt);
+      }
+      let matching = wars.find((w) => w.id === preferredWarId);
+      selectedWarId = matching ? matching.id : wars[0].id;
+    }
+    datasetDropdown.replaceChildren(fragment);
+    if (selectedWarId !== null) {
+      datasetDropdown.value = selectedWarId;
+    }
+  }
+
+  function renderSnapshotsDropdown(snapshots) {
+    let fragment = document.createDocumentFragment();
+    if (snapshots.length === 0) {
+      let opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "No snapshots available";
+      fragment.appendChild(opt);
+    } else {
+      for (let snapshot of snapshots) {
+        let opt = document.createElement("option");
+        opt.value = String(snapshot.submissionId);
+        opt.textContent = `#${snapshot.submissionId}. ${formatDate(snapshot.createdAt)}`;
+        fragment.appendChild(opt);
+      }
+    }
+    snapshotDropdown.replaceChildren(fragment);
+  }
+
+  async function loadSelectedWar({
+    forceRefresh = false,
+    preserveSubmissionId = null,
+    wasAtLatest = false,
+  } = {}) {
+    let reqId = ++loadRequestId;
+    stopPlayback();
+
+    let war = getSelectedWar();
+    if (!war) {
+      currentSnapshots = [];
+      currentIndex = -1;
+      renderSnapshotsDropdown([]);
+      updateControlsState();
+      return;
+    }
+
+    isLoading = true;
+    updateControlsState();
+    setStatus(
+      forceRefresh ? "Refreshing snapshots..." : "Loading snapshots..."
+    );
+
+    try {
+      let result = await historyStore.loadWarSnapshots(war, { forceRefresh });
+      if (reqId !== loadRequestId) return;
+
+      currentSnapshots = result.snapshots;
+      renderSnapshotsDropdown(currentSnapshots);
+
+      if (currentSnapshots.length === 0) {
+        currentIndex = -1;
+      } else if (wasAtLatest && result.addedCount > 0) {
+        currentIndex = currentSnapshots.length - 1;
+      } else if (preserveSubmissionId !== null) {
+        let preservedIdx = currentSnapshots.findIndex(
+          (snap) => snap.submissionId === preserveSubmissionId
+        );
+        currentIndex =
+          preservedIdx >= 0
+            ? preservedIdx
+            : result.active
+              ? currentSnapshots.length - 1
+              : 0;
+      } else {
+        currentIndex = result.active ? currentSnapshots.length - 1 : 0;
+      }
+
+      isLoading = false;
+      if (currentIndex >= 0 && historyViewerEnabled) {
+        selectSnapshotAtIndex(currentIndex);
+      } else {
+        updateControlsState();
+      }
+
+      if (result.syncError) {
+        setStatus(
+          `Showing ${currentSnapshots.length} cached (sync failed)`,
+          true
+        );
+      } else if (currentSnapshots.length === 0) {
+        setStatus(
+          result.active
+            ? "Active war \u2014 no snapshots yet."
+            : "No snapshots for this war."
+        );
+      } else if (forceRefresh) {
+        setStatus(
+          result.addedCount > 0
+            ? `+${result.addedCount} new (${currentSnapshots.length} total)`
+            : `Up to date (${currentSnapshots.length} snapshots)`
+        );
+      } else if (result.active) {
+        setStatus(
+          `Active war \u00B7 ${currentSnapshots.length} snapshots${result.fromCache ? " (cached)" : ""}`
+        );
+      } else {
+        setStatus(
+          `${currentSnapshots.length} snapshots${result.fromCache ? " (cached)" : ""}`
+        );
+      }
+    } catch (err) {
+      if (reqId !== loadRequestId) return;
+      console.error("Failed to load war snapshots:", err);
+      isLoading = false;
+      currentSnapshots = [];
+      currentIndex = -1;
+      renderSnapshotsDropdown([]);
+      updateControlsState();
+      setStatus("Failed to load snapshots.", true);
+    }
+  }
+
+  async function loadWarsAndCurrentWar({ forceRefresh = false } = {}) {
+    let prevWarId = selectedWarId;
+    let prevSid = currentSnapshots[currentIndex]?.submissionId ?? null;
+    let wasAtLatest =
+      currentSnapshots.length > 0 &&
+      currentIndex === currentSnapshots.length - 1;
+
+    stopPlayback();
+    isLoading = true;
+    updateControlsState();
+    setStatus(forceRefresh ? "Refreshing wars..." : "Loading wars...");
+
+    try {
+      wars = await historyStore.fetchWars({ forceRefresh });
+      renderWarsDropdown(prevWarId);
+      if (wars.length === 0) {
+        isLoading = false;
+        currentSnapshots = [];
+        currentIndex = -1;
+        renderSnapshotsDropdown([]);
+        updateControlsState();
+        setStatus("No wars found.");
+        return;
+      }
+      let sameWar = prevWarId !== null && prevWarId === selectedWarId;
+      await loadSelectedWar({
+        forceRefresh,
+        preserveSubmissionId: sameWar ? prevSid : null,
+        wasAtLatest: sameWar && wasAtLatest,
+      });
+    } catch (err) {
+      console.error("Failed to load wars list:", err);
+      isLoading = false;
+      if (wars.length === 0) {
+        renderWarsDropdown();
+      }
+      updateControlsState();
+      setStatus("Failed to load wars list.", true);
+    }
+  }
+
   historyCheckbox.addEventListener("change", async (e) => {
-    historySectionDiv.classList.toggle("hidden");
-    // On first open, populate the snapshot data dropdown.
-    if (historySnapshotsData == null) {
-      let snapshotDataRequest = await fetch(`${baseApiUrl}?war=2025-04-30&get=sids`);
-      historySnapshotsData = await snapshotDataRequest.json();
-      if (historySnapshotsData.success) {
-        let dropdownOptionsString = ``;
-        for (let option of historySnapshotsData.results) {
-          dropdownOptionsString += `<option value="${option.submissionId}">${
-            option.submissionId
-          }. ${formatDate(option.createdAt)}</option>`;
-        }
-        historySnapshotDropdown.innerHTML = dropdownOptionsString;
-        let changeEvent = new Event("change");
-        historySnapshotDropdown.dispatchEvent(changeEvent);
+    historyViewerEnabled = e.target.checked;
+    historySectionDiv.classList.toggle("hidden", !historyViewerEnabled);
+
+    if (historyViewerEnabled) {
+      if (wars.length === 0) {
+        await loadWarsAndCurrentWar();
+      } else {
+        let prevSid = currentSnapshots[currentIndex]?.submissionId ?? null;
+        let wasAtLatest =
+          currentSnapshots.length > 0 &&
+          currentIndex === currentSnapshots.length - 1;
+        await loadSelectedWar({
+          preserveSubmissionId: prevSid,
+          wasAtLatest,
+        });
+      }
+    } else {
+      stopPlayback();
+      if (
+        latestLiveSnapshot &&
+        Date.now() - latestLiveSnapshot.fetchedAt < 30_000
+      ) {
+        applyTerritoryStates(latestLiveSnapshot.results, {
+          createdAt: latestLiveSnapshot.createdAt,
+          submissionId: latestLiveSnapshot.submissionId,
+          isHistoric: false,
+        });
+      } else {
+        await paintTerritoriesFromApi();
       }
     }
   });
 
-  historySnapshotDropdown.addEventListener("change", historyLoadSelectedSnapshot);
+  datasetDropdown.addEventListener("change", () => {
+    selectedWarId = datasetDropdown.value;
+    loadSelectedWar();
+  });
 
-  function historyLoadSelectedSnapshot() {
-    let submissionId = Number.parseInt(historySnapshotDropdown.value ?? "-1");
-    if (submissionId === -1) return;
-    paintTerritoriesFromApi(`${baseApiUrl}?sid=${submissionId}`);
-  }
+  refreshButton.addEventListener("click", () => {
+    loadWarsAndCurrentWar({ forceRefresh: true });
+  });
 
-  historyLoadPreviousButton.addEventListener("click", historyLoadPreviousSnapshot);
-
-  function historyLoadPreviousSnapshot() {
-    if (historySnapshotDropdown.selectedIndex - 1 >= 0) {
-      historySnapshotDropdown.selectedIndex = historySnapshotDropdown.selectedIndex - 1;
-      let submissionId = Number.parseInt(historySnapshotDropdown.value ?? "-1");
-      if (submissionId === -1) return;
-      paintTerritoriesFromApi(`${baseApiUrl}?sid=${submissionId}`);
-    }
-  }
-
-  historyLoadNextButton.addEventListener("click", historyLoadNextSnapshot);
-
-  function historyLoadNextSnapshot() {
-    if (historySnapshotDropdown.selectedIndex + 1 < historySnapshotDropdown.options.length) {
-      historySnapshotDropdown.selectedIndex = historySnapshotDropdown.selectedIndex + 1;
-      let submissionId = Number.parseInt(historySnapshotDropdown.value ?? "-1");
-      if (submissionId === -1) return;
-      paintTerritoriesFromApi(`${baseApiUrl}?sid=${submissionId}`);
-    }
-  }
-
-  document.body.addEventListener("keyup", (e) => {
-    if (!historyViewerEnabled) return;
-    if (e.key === historyKeyPrevious) {
-      historyLoadPreviousSnapshot();
-    } else if (e.key === historyKeyNext) {
-      historyLoadNextSnapshot();
+  snapshotDropdown.addEventListener("change", () => {
+    stopPlayback();
+    if (
+      snapshotDropdown.selectedIndex >= 0 &&
+      snapshotDropdown.selectedIndex < currentSnapshots.length
+    ) {
+      selectSnapshotAtIndex(snapshotDropdown.selectedIndex);
     }
   });
 
+  timelineSlider.addEventListener("input", () => {
+    stopPlayback();
+    let idx = Number.parseInt(timelineSlider.value, 10);
+    if (!Number.isNaN(idx) && idx >= 0 && idx < currentSnapshots.length) {
+      selectSnapshotAtIndex(idx);
+    }
+  });
+
+  firstButton.addEventListener("click", () => {
+    stopPlayback();
+    if (currentSnapshots.length > 0) selectSnapshotAtIndex(0);
+  });
+
+  prevButton.addEventListener("click", () => {
+    stopPlayback();
+    if (currentIndex > 0) selectSnapshotAtIndex(currentIndex - 1);
+  });
+
+  playPauseButton.addEventListener("click", togglePlayback);
+
+  nextButton.addEventListener("click", () => {
+    stopPlayback();
+    if (currentIndex < currentSnapshots.length - 1) {
+      selectSnapshotAtIndex(currentIndex + 1);
+    }
+  });
+
+  lastButton.addEventListener("click", () => {
+    stopPlayback();
+    if (currentSnapshots.length > 0) {
+      selectSnapshotAtIndex(currentSnapshots.length - 1);
+    }
+  });
+
+  speedDropdown.addEventListener("change", () => {
+    if (isPlaying) {
+      scheduleNextPlaybackTick();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (!historyViewerEnabled || isLoading || currentSnapshots.length === 0) {
+      return;
+    }
+    let target = e.target;
+    if (target instanceof HTMLElement) {
+      if (target.closest("input, select, textarea")) return;
+      if ((e.code === "Space" || e.key === " ") && target.closest("button, a")) {
+        return;
+      }
+    }
+
+    if (e.key === historyKeyPrevious) {
+      stopPlayback();
+      if (currentIndex > 0) selectSnapshotAtIndex(currentIndex - 1);
+    } else if (e.key === historyKeyNext) {
+      stopPlayback();
+      if (currentIndex < currentSnapshots.length - 1) {
+        selectSnapshotAtIndex(currentIndex + 1);
+      }
+    } else if (e.code === "Space" || e.key === " ") {
+      e.preventDefault();
+      togglePlayback();
+    }
+  });
+
+  updateControlsState();
   return historyViewerDiv;
 }
 
@@ -422,46 +805,84 @@ function paintFactionBaseTerritories() {
 let lastUpdate = null;
 let lastUpdateAttrib = "";
 
-async function paintTerritoriesFromApi(customApiUrl = null) {
-  let apiUri = "https://goi-library.drpitlazar.us/api/territory-states";
-  if (customApiUrl && typeof customApiUrl === "string") {
-    apiUri = customApiUrl;
-  }
-  // List of all territory IDs. Remove from set when it is painted. Paint remaining with unclaimed.
-  let territoryIds = new Set(terrMeta.map((terr) => terr.id));
-  let response = await fetch(apiUri);
-  if (!response.ok) {
-    console.error("API response not OK! :(");
-    paintFactionBaseTerritories();
-    return;
-  }
-  let data = await response.json();
-  lastUpdate = data.results[0].createdAt;
-  // Update attribution.
-  attribution.removeAttribution(lastUpdateAttrib);
-  let attribText = "";
-  if (historyViewerEnabled) {
-    let submissionId = historySnapshotDropdown.value;
-    attribText = `Historic: #${submissionId}. ${formatDate(lastUpdate)}`;
-  } else {
-    attribText = `State updated ${timeAgo(lastUpdate)}`;
+function applyTerritoryStates(
+  results,
+  { createdAt = null, submissionId = null, isHistoric = false } = {}
+) {
+  if (!Array.isArray(results) || results.length === 0) {
+    return false;
   }
 
-  attribution.addAttribution(attribText);
-  lastUpdateAttrib = attribText;
-  // Paint from data.
-  for (let territory of data.results) {
+  // List of all territory IDs. Remove from set when painted; reset remaining to unclaimed.
+  let territoryIds = new Set(terrMeta.map((terr) => terr.id));
+  let timestamp = createdAt ?? results[0]?.createdAt ?? null;
+
+  if (timestamp) {
+    lastUpdate = timestamp;
+    attribution.removeAttribution(lastUpdateAttrib);
+    let attribText = isHistoric
+      ? `Historic: #${submissionId}. ${formatDate(lastUpdate)}`
+      : `State updated ${timeAgo(lastUpdate)}`;
+    attribution.addAttribution(attribText);
+    lastUpdateAttrib = attribText;
+  }
+
+  for (let territory of results) {
     let ref = terrMeta.find((ter) => ter.id === territory.territoryId);
     let faction = factions.find((fac) => fac.id === territory.factionId);
-    let color = faction.color;
+    if (!ref || !faction) continue;
     ref.lastFaction = territory.factionId;
-    paintTerritory(ref.refBounds, color);
+    if (!allianceMode || territory.factionId === 0) {
+      paintTerritory(ref.refBounds, faction.color);
+    }
     territoryIds.delete(ref.id);
   }
   for (let unclaimedTerritoryId of territoryIds) {
-    paintTerritory(terrMeta.find((terr) => terr.id === unclaimedTerritoryId).refBounds);
+    let ref = terrMeta.find((terr) => terr.id === unclaimedTerritoryId);
+    if (!ref) continue;
+    ref.lastFaction = 0;
+    paintTerritory(ref.refBounds, PAINTER_COLOR_UNCLAIMED);
   }
   updateAllianceModePaint();
+  return true;
+}
+
+async function paintTerritoriesFromApi(customApiUrl = null) {
+  let apiUri = TERRITORY_STATES_API_URL;
+  let isCustomUrl = Boolean(customApiUrl && typeof customApiUrl === "string");
+  if (isCustomUrl) {
+    apiUri = customApiUrl;
+  }
+  try {
+    let response = await fetch(apiUri);
+    if (!response.ok) {
+      console.error("API response not OK! :(");
+      paintFactionBaseTerritories();
+      return;
+    }
+    let data = await response.json();
+    if (!Array.isArray(data?.results) || data.results.length === 0) {
+      console.error("API response contained no territory states.");
+      paintFactionBaseTerritories();
+      return;
+    }
+    if (!isCustomUrl) {
+      latestLiveSnapshot = {
+        createdAt: data.results[0].createdAt,
+        submissionId: data.results[0].submissionId ?? null,
+        results: data.results,
+        fetchedAt: Date.now(),
+      };
+    }
+    applyTerritoryStates(data.results, {
+      createdAt: data.results[0].createdAt,
+      submissionId: data.results[0].submissionId ?? null,
+      isHistoric: false,
+    });
+  } catch (err) {
+    console.error("Failed to fetch territory states:", err);
+    paintFactionBaseTerritories();
+  }
 }
 
 function formatDate(date) {
@@ -478,6 +899,7 @@ function resetAllTerritoriesPaint() {
 }
 
 function paintTerritory(ref, color = PAINTER_COLOR_UNCLAIMED) {
+  if (ref.options.color === color) return;
   ref.setStyle({ color: color });
 }
 

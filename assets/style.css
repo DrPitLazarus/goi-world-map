@@ -23,6 +23,7 @@ body {
 body {
   & > territory-bounds-painter,
   & > alliance-config,
+  & > battles-config,
   & > history-viewer {
     display: none;
   }
@@ -171,7 +172,8 @@ history-viewer .history-loop-label {
   filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.75));
 }
 
-#map.painter-active .resource-marker {
+#map.painter-active .resource-marker,
+#map.painter-active .battle-marker {
   pointer-events: none;
 }
 
@@ -463,4 +465,252 @@ history-viewer .history-loop-label {
 .territory-popup-resources {
   margin-top: 3px;
   color: #444;
+}
+
+/* Battles Config Panel */
+battles-config > section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 4px;
+  max-width: 260px;
+}
+
+battles-config > section.hidden {
+  display: none;
+}
+
+.battles-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.battles-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+#battles-perspective-dropdown {
+  flex: 1;
+  min-width: 0;
+}
+
+#battles-refresh-button {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+
+.battles-status {
+  font-size: 0.85em;
+  color: #444;
+  min-height: 1.1em;
+}
+
+.battles-status.battles-status-error {
+  color: #a40000;
+}
+
+/* Battle Markers (anchored right below territory capitol so Resource Markers above stay clear) */
+.battle-marker-host {
+  background: transparent;
+  border: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.battle-marker {
+  position: absolute;
+  left: 0;
+  top: 7px;
+  width: 122px;
+  transform: translateX(-50%) scale(var(--battle-marker-scale, 0.72));
+  transform-origin: 50% 0%;
+  background: rgba(18, 18, 16, 0.94);
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  border-radius: 6px;
+  padding: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.7);
+  pointer-events: auto;
+  cursor: pointer;
+  transition: filter 120ms ease, border-color 120ms ease;
+}
+
+.battle-marker::before {
+  content: "";
+  position: absolute;
+  top: -6px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-bottom: 6px solid rgba(255, 255, 255, 0.45);
+}
+
+.battle-marker::after {
+  content: "";
+  position: absolute;
+  top: -4.5px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-bottom: 5px solid rgba(18, 18, 16, 0.94);
+}
+
+.battle-marker:hover {
+  border-color: #ffe066;
+  filter: drop-shadow(0 0 5px rgba(255, 224, 102, 0.55));
+}
+
+.battle-marker.role-attacker {
+  border-color: rgba(255, 196, 86, 0.8);
+}
+
+.battle-marker.role-defender {
+  border-color: rgba(120, 200, 255, 0.8);
+}
+
+.battle-marker-row {
+  position: relative;
+  height: 16px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.battle-marker-row.is-perspective {
+  box-shadow: inset 0 0 0 1px rgba(255, 232, 130, 0.9);
+}
+
+.battle-marker-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  min-width: 3px;
+  border-radius: 3px 0 0 3px;
+}
+
+.battle-marker-content {
+  position: relative;
+  z-index: 1;
+  height: 100%;
+  padding: 0 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95);
+  white-space: nowrap;
+}
+
+.battle-marker-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.battle-marker-role-icon {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  display: block;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.85));
+}
+
+.battle-marker-faction {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.battle-marker-pct {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Battle Detail Popup */
+.battle-popup {
+  min-width: 210px;
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+.battle-popup-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.battle-popup-title {
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.battle-popup-side {
+  margin-bottom: 7px;
+}
+
+.battle-popup-side-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.battle-popup-side-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+}
+
+.battle-popup-bar {
+  height: 8px;
+  background: #e5e5e5;
+  border-radius: 4px;
+  overflow: hidden;
+  margin-bottom: 2px;
+}
+
+.battle-popup-bar-fill {
+  height: 100%;
+  min-width: 2px;
+  border-radius: 4px;
+}
+
+.battle-popup-effort {
+  font-size: 11.5px;
+  color: #444;
+  font-variant-numeric: tabular-nums;
+}
+
+.battle-popup-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid #e5e5e5;
+  font-size: 11px;
+  color: #666;
 }

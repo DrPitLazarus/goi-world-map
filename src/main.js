@@ -19,6 +19,16 @@ import {
   findMatchHighlightRange,
   searchTerritories,
 } from "./territory_search";
+import {
+  FACTION_BAR_COLORS,
+  FACTION_SHORT_NAMES,
+  buildAllianceGroups,
+  computeBattleMarkerLayout,
+  computeBattleMarkerScale,
+  fetchTerritoryConflicts,
+  filterBattlesByPerspective,
+  formatLeaderDiamonds,
+} from "./battles";
 import assetMap from "../assets/map_compressed.png";
 import assetMonumentIcon from "../assets/monuments/monument-icon.png";
 import assetResourceMarker from "../assets/resources/marker.png";
@@ -162,28 +172,45 @@ let overlayTerritory = L.featureGroup()
   .addTo(theMap);
 let overlayCapitols = L.layerGroup().addTo(theMap);
 let overlayResources = L.featureGroup().addTo(theMap);
+let overlayBattles = L.featureGroup().addTo(theMap);
 let overlayHighlight = L.layerGroup().addTo(theMap);
 // Didn't addTo(theMap) so it isn't enabled by default.
 let overlayMonuments = L.featureGroup();
 let overlayPathways = L.layerGroup();
 
-function updateResourceMarkerScale() {
-  let scale = computeResourceMarkerScale(theMap.getZoom());
-  theMap
-    .getContainer()
-    .style.setProperty("--resource-marker-scale", scale.toFixed(3));
+function updateMarkerScales() {
+  let zoom = theMap.getZoom();
+  let container = theMap.getContainer();
+  container.style.setProperty(
+    "--resource-marker-scale",
+    computeResourceMarkerScale(zoom).toFixed(3)
+  );
+  container.style.setProperty(
+    "--battle-marker-scale",
+    computeBattleMarkerScale(zoom).toFixed(3)
+  );
 }
-theMap.on("zoom zoomend", updateResourceMarkerScale);
-updateResourceMarkerScale();
+theMap.on("zoom zoomend", updateMarkerScales);
+updateMarkerScales();
 
 let baseMaps = { "The Map": mapImage };
 let overlayMaps = {
   "Territory Bounds": overlayTerritory,
   "Capitol Markers": overlayCapitols,
   "Resource Markers": overlayResources,
+  "Battles": overlayBattles,
   "Monuments": overlayMonuments,
   "Pathways": overlayPathways,
 };
+
+// Battles state:
+let battlesData = [];
+let battlesUpdatedAt = null;
+let battlesSubmissionId = null;
+let battlesPerspective = "all";
+let battlesAllianceGroups = buildAllianceGroups({ alliance1Factions });
+let refreshBattlesDropdownOptions = () => {};
+let renderBattlesLayer = () => {};
 
 // extend the normal layer control to add territory bounds painter
 L.Control.Layers.Custom = L.Control.Layers.extend({
@@ -192,11 +219,13 @@ L.Control.Layers.Custom = L.Control.Layers.extend({
     L.DomUtil.create("div", "leaflet-control-layers-separator", this._section);
     let painterElement = createTerritoryBoundsPainterElement();
     let allianceElement = createAllianceConfigElement();
+    let battlesElement = createBattlesConfigElement();
     let historyViewerElement = createHistoryViewerElement();
 
     // last step: move the element into the layer control
     this._section.appendChild(painterElement);
     this._section.appendChild(allianceElement);
+    this._section.appendChild(battlesElement);
     this._section.appendChild(historyViewerElement);
   },
 });
@@ -295,7 +324,7 @@ function createAllianceConfigElement() {
     console.time("allianceApplyPaint");
     allianceMode = true;
     updateAllianceModeStatus();
-    alliance1FactionsElement = [];
+    let nextAlliance1Factions = [];
     alliance1ColorIndex = parseInt(alliance1ColorDropdown.value);
     alliance2ColorIndex = parseInt(alliance2ColorDropdown.value);
     // Get values from the checkboxes.
@@ -313,13 +342,21 @@ function createAllianceConfigElement() {
         color,
       });
       if (isFaction1) {
-        alliance1FactionsElement.push(factionId);
+        nextAlliance1Factions.push(factionId);
       }
     }
+    alliance1Factions = nextAlliance1Factions;
     // Paint!
     for (let territory of terrMeta.filter((terr) => terr.lastFaction > 0)) {
       let color = values.find((val) => val.factionId === territory.lastFaction).color;
       paintTerritory(territory.refBounds, color);
+    }
+    if (e.isTrusted) {
+      battlesAllianceGroups = buildAllianceGroups({ alliance1Factions });
+      refreshBattlesDropdownOptions();
+      if (battlesPerspective.startsWith("alliance:")) {
+        renderBattlesLayer();
+      }
     }
     console.timeEnd("allianceApplyPaint");
   });
@@ -337,6 +374,139 @@ function createAllianceConfigElement() {
     console.timeEnd("allianceRemovePaint");
   });
 
+  return element;
+}
+
+function createBattlesConfigElement() {
+  let element = document.querySelector("battles-config");
+  let elementSection = document.querySelector("battles-config > section");
+  let sectionCheckbox = document.querySelector("#battles-config-checkbox");
+  let summaryBadge = document.querySelector("#battles-summary-badge");
+  let perspectiveDropdown = document.querySelector(
+    "#battles-perspective-dropdown"
+  );
+  let refreshButton = document.querySelector("#battles-refresh-button");
+  let statusDiv = document.querySelector("#battles-status");
+
+  L.DomEvent.disableClickPropagation(element);
+  L.DomEvent.disableScrollPropagation(element);
+
+  elementSection.classList.toggle("hidden", !sectionCheckbox.checked);
+  sectionCheckbox.addEventListener("change", (e) => {
+    elementSection.classList.toggle("hidden", !e.target.checked);
+  });
+
+  function setStatus(message, isError = false) {
+    statusDiv.textContent = message;
+    statusDiv.classList.toggle("battles-status-error", isError);
+  }
+
+  function populatePerspectiveOptions() {
+    let previousValue = battlesPerspective;
+    let fragment = document.createDocumentFragment();
+
+    let allOption = document.createElement("option");
+    allOption.value = "all";
+    allOption.textContent = "All Battles";
+    fragment.appendChild(allOption);
+
+    if (battlesAllianceGroups.length > 0) {
+      let allianceOptGroup = document.createElement("optgroup");
+      allianceOptGroup.label = "Alliances";
+      for (let group of battlesAllianceGroups) {
+        let opt = document.createElement("option");
+        opt.value = group.key;
+        let members = group.factionIds
+          .map((fid) => FACTION_SHORT_NAMES[fid] ?? `#${fid}`)
+          .join(" / ");
+        opt.textContent = `Alliance ${group.index} (${members})`;
+        allianceOptGroup.appendChild(opt);
+      }
+      fragment.appendChild(allianceOptGroup);
+    }
+
+    let factionOptGroup = document.createElement("optgroup");
+    factionOptGroup.label = "Factions";
+    for (let faction of factions.filter((f) => f.id > 0)) {
+      let opt = document.createElement("option");
+      opt.value = `faction:${faction.id}`;
+      opt.textContent = faction.name;
+      factionOptGroup.appendChild(opt);
+    }
+    fragment.appendChild(factionOptGroup);
+
+    perspectiveDropdown.replaceChildren(fragment);
+
+    let hasPrev = [...perspectiveDropdown.options].some(
+      (opt) => opt.value === previousValue
+    );
+    battlesPerspective = hasPrev ? previousValue : "all";
+    perspectiveDropdown.value = battlesPerspective;
+  }
+
+  refreshBattlesDropdownOptions = populatePerspectiveOptions;
+
+  renderBattlesLayer = function () {
+    overlayBattles.clearLayers();
+    let { battles, summary } = filterBattlesByPerspective(
+      battlesData,
+      battlesPerspective,
+      battlesAllianceGroups
+    );
+
+    let entries = [];
+    for (let battle of battles) {
+      let territory = terrMeta.find((t) => t.id === battle.territoryId);
+      if (!territory) continue;
+      entries.push({ territory, battle });
+    }
+
+    let layout = computeBattleMarkerLayout(entries);
+    for (let item of layout) {
+      createBattleMarker(item.coords, item.territory, item.battle);
+    }
+
+    if (summary.isFiltered) {
+      summaryBadge.textContent = `(${summary.attacks}A / ${summary.defenses}D)`;
+    } else {
+      summaryBadge.textContent = `(${summary.total})`;
+    }
+
+    let updatedSuffix = battlesUpdatedAt
+      ? ` \u00B7 Updated ${timeAgo(battlesUpdatedAt)}`
+      : "";
+    if (summary.total === 0) {
+      setStatus(`No active battles${updatedSuffix}`);
+    } else if (summary.isFiltered) {
+      setStatus(
+        `${summary.attacks} Attacks, ${summary.defenses} Defenses${updatedSuffix}`
+      );
+    } else {
+      setStatus(`${summary.total} Active Battles${updatedSuffix}`);
+    }
+  };
+
+  perspectiveDropdown.addEventListener("change", () => {
+    battlesPerspective = perspectiveDropdown.value;
+    if (!theMap.hasLayer(overlayBattles)) {
+      overlayBattles.addTo(theMap);
+    }
+    renderBattlesLayer();
+  });
+
+  refreshButton.addEventListener("click", async () => {
+    refreshButton.disabled = true;
+    setStatus("Refreshing battles...");
+    try {
+      await loadBattlesFromApi();
+    } catch {
+      setStatus("Failed to refresh battles.", true);
+    } finally {
+      refreshButton.disabled = false;
+    }
+  });
+
+  populatePerspectiveOptions();
   return element;
 }
 
@@ -1315,6 +1485,14 @@ async function paintTerritoriesFromApi(customApiUrl = null) {
         results: data.results,
         fetchedAt: Date.now(),
       };
+      battlesAllianceGroups = buildAllianceGroups({
+        liveTerritoryStates: data.results,
+        alliance1Factions,
+      });
+      refreshBattlesDropdownOptions();
+      if (battlesData.length > 0 && battlesPerspective.startsWith("alliance:")) {
+        renderBattlesLayer();
+      }
     }
     applyTerritoryStates(data.results, {
       createdAt: data.results[0].createdAt,
@@ -1460,6 +1638,214 @@ async function loadTerritoryResourcesFromApi() {
   }
 }
 
+const ATTACKER_ICON_SVG =
+  '<svg class="battle-marker-role-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 17.5L3 6V3h3l11.5 11.5"/><path d="M13 19l6-6"/><path d="M16 16l4 4"/><path d="M19 21l2-2"/><path d="M9.5 17.5L21 6V3h-3L6.5 14.5"/><path d="M11 19l-6-6"/><path d="M8 16l-4 4"/><path d="M5 21l-2-2"/></svg>';
+
+const DEFENDER_ICON_SVG =
+  '<svg class="battle-marker-role-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
+
+function createBattleMarkerRow(side, role, isPerspectiveSide) {
+  let row = document.createElement("div");
+  row.className = `battle-marker-row ${role}${isPerspectiveSide ? " is-perspective" : ""}`;
+
+  let barColor = FACTION_BAR_COLORS[side.factionId] ?? FACTION_BAR_COLORS[0];
+  let fill = document.createElement("div");
+  fill.className = "battle-marker-fill";
+  fill.style.width = `${Math.max(0, Math.min(100, side.progress * 100))}%`;
+  fill.style.backgroundColor = barColor;
+  row.appendChild(fill);
+
+  let content = document.createElement("div");
+  content.className = "battle-marker-content";
+
+  let sideSpan = document.createElement("span");
+  sideSpan.className = "battle-marker-side";
+  sideSpan.innerHTML = role === "attacker" ? ATTACKER_ICON_SVG : DEFENDER_ICON_SVG;
+
+  let nameSpan = document.createElement("span");
+  nameSpan.className = "battle-marker-faction";
+  let shortName = FACTION_SHORT_NAMES[side.factionId] ?? `#${side.factionId}`;
+  let diamonds = formatLeaderDiamonds(side.leadersDeployedCount);
+  nameSpan.textContent = diamonds ? `${shortName} ${diamonds}` : shortName;
+  sideSpan.appendChild(nameSpan);
+
+  let pctSpan = document.createElement("span");
+  pctSpan.className = "battle-marker-pct";
+  pctSpan.textContent = `${side.percent}%`;
+
+  content.appendChild(sideSpan);
+  content.appendChild(pctSpan);
+  row.appendChild(content);
+
+  return row;
+}
+
+function createBattleMarkerIcon(battle) {
+  let root = document.createElement("div");
+  let roleClass =
+    battle.perspectiveRole === "attacker"
+      ? " role-attacker"
+      : battle.perspectiveRole === "defender"
+        ? " role-defender"
+        : "";
+  root.className = `battle-marker${roleClass}`;
+
+  if (battle.attacker) {
+    let isPerspective =
+      battle.perspectiveRole === "attacker" || battle.perspectiveRole === "both";
+    root.appendChild(
+      createBattleMarkerRow(battle.attacker, "attacker", isPerspective)
+    );
+  }
+  if (battle.defender) {
+    let isPerspective =
+      battle.perspectiveRole === "defender" || battle.perspectiveRole === "both";
+    root.appendChild(
+      createBattleMarkerRow(battle.defender, "defender", isPerspective)
+    );
+  }
+
+  return L.divIcon({
+    className: "battle-marker-host",
+    iconSize: [0, 0],
+    iconAnchor: [0, 0],
+    html: root,
+  });
+}
+
+function buildBattlePopupSide(side, label) {
+  let section = document.createElement("div");
+  section.className = "battle-popup-side";
+
+  let faction = factions.find((f) => f.id === side.factionId) ?? factions[0];
+  let barColor = FACTION_BAR_COLORS[side.factionId] ?? faction.color;
+  let diamonds = formatLeaderDiamonds(side.leadersDeployedCount);
+
+  let header = document.createElement("div");
+  header.className = "battle-popup-side-header";
+
+  let nameWrap = document.createElement("span");
+  nameWrap.className = "battle-popup-side-name";
+  let swatch = document.createElement("span");
+  swatch.className = "territory-search-swatch";
+  swatch.style.backgroundColor = barColor;
+  let nameText = document.createElement("span");
+  nameText.textContent = `${label}: ${faction.name}${diamonds ? ` ${diamonds}` : ""}`;
+  nameWrap.appendChild(swatch);
+  nameWrap.appendChild(nameText);
+
+  let pctText = document.createElement("strong");
+  pctText.textContent = `${side.percent}%`;
+
+  header.appendChild(nameWrap);
+  header.appendChild(pctText);
+  section.appendChild(header);
+
+  let bar = document.createElement("div");
+  bar.className = "battle-popup-bar";
+  let fill = document.createElement("div");
+  fill.className = "battle-popup-bar-fill";
+  fill.style.width = `${Math.max(0, Math.min(100, side.progress * 100))}%`;
+  fill.style.backgroundColor = barColor;
+  bar.appendChild(fill);
+  section.appendChild(bar);
+
+  let effort = document.createElement("div");
+  effort.className = "battle-popup-effort";
+  let addGoalText =
+    side.additionalGoal > 0
+      ? ` (+${side.additionalGoal.toLocaleString()})`
+      : "";
+  effort.textContent = `Effort: ${side.efforts.toLocaleString()} / ${side.totalGoal.toLocaleString()}${addGoalText}`;
+  section.appendChild(effort);
+
+  return section;
+}
+
+function buildBattlePopupContent(territory, battle) {
+  let root = document.createElement("div");
+  root.className = "battle-popup";
+
+  let header = document.createElement("div");
+  header.className = "battle-popup-header";
+  let title = document.createElement("div");
+  title.className = "battle-popup-title";
+  title.textContent = territory?.name ?? `Territory #${battle.territoryId}`;
+  header.appendChild(title);
+  root.appendChild(header);
+
+  if (battle.attacker) {
+    root.appendChild(buildBattlePopupSide(battle.attacker, "Attacker"));
+  }
+  if (battle.defender) {
+    root.appendChild(buildBattlePopupSide(battle.defender, "Defender"));
+  }
+
+  let footer = document.createElement("div");
+  footer.className = "battle-popup-footer";
+
+  let updatedSpan = document.createElement("span");
+  updatedSpan.textContent = battlesUpdatedAt
+    ? `Updated ${timeAgo(battlesUpdatedAt)}`
+    : "";
+  footer.appendChild(updatedSpan);
+
+  let detailsLink = document.createElement("a");
+  detailsLink.href = battlesSubmissionId
+    ? `https://goi-library.drpitlazar.us/world-map-battles/${battlesSubmissionId}`
+    : "https://goi-library.drpitlazar.us/world-map-battles";
+  detailsLink.target = "_blank";
+  detailsLink.rel = "noopener noreferrer";
+  detailsLink.textContent = "Details \u2197";
+  footer.appendChild(detailsLink);
+
+  root.appendChild(footer);
+  return root;
+}
+
+function createBattleMarker(coords, territory, battle) {
+  let atkName = battle.attacker
+    ? `${FACTION_SHORT_NAMES[battle.attacker.factionId] ?? `#${battle.attacker.factionId}`} ${battle.attacker.percent}%`
+    : "?";
+  let defName = battle.defender
+    ? `${FACTION_SHORT_NAMES[battle.defender.factionId] ?? `#${battle.defender.factionId}`} ${battle.defender.percent}%`
+    : "?";
+  let tooltipLabel = `${territory.name}: \u2694 ${atkName} vs \uD83D\uDEE1 ${defName}`;
+
+  return L.marker(coords, {
+    icon: createBattleMarkerIcon(battle),
+    riseOnHover: true,
+    riseOffset: 800,
+    zIndexOffset: 250,
+  })
+    .bindTooltip(tooltipLabel, {
+      direction: "bottom",
+      offset: [0, 38],
+    })
+    .bindPopup(() => buildBattlePopupContent(territory, battle), {
+      offset: [0, 6],
+    })
+    .addTo(overlayBattles);
+}
+
+async function loadBattlesFromApi() {
+  try {
+    let { battles, createdAt, submissionId } = await fetchTerritoryConflicts();
+    battlesData = battles;
+    battlesUpdatedAt = createdAt;
+    battlesSubmissionId = submissionId;
+    renderBattlesLayer();
+  } catch (err) {
+    console.error("Failed to fetch territory conflicts:", err);
+    let statusDiv = document.querySelector("#battles-status");
+    if (statusDiv) {
+      statusDiv.textContent = "Failed to load battles.";
+      statusDiv.classList.add("battles-status-error");
+    }
+    throw err;
+  }
+}
+
 function updateAllianceModePaint() {
   let applyButton = document.querySelector("#alliance-apply");
   let clickEvent = new Event("click");
@@ -1478,8 +1864,9 @@ function colorToFactionId(color) {
 }
 
 // run once
-await Promise.all([
+await Promise.allSettled([
   paintTerritoriesFromApi(),
   loadTerritoryResourcesFromApi(),
+  loadBattlesFromApi(),
 ]);
 updateAllianceModeStatus();

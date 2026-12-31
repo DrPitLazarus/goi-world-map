@@ -40,6 +40,23 @@
         <button id="alliance-remove">Remove</button>
       </section>
     </alliance-config>
+    <battles-config>
+      <label>
+        <input type="checkbox" class="leaflet-control-layers-selector" id="battles-config-checkbox"/> <span>Battles Perspective</span> <strong id="battles-summary-badge"></strong>
+      </label>
+      <section class="hidden">
+        <div class="battles-row">
+          <label for="battles-perspective-dropdown">Perspective:</label>
+          <div class="battles-controls-row">
+            <select id="battles-perspective-dropdown">
+              <option value="all">All Battles</option>
+            </select>
+            <button type="button" id="battles-refresh-button" title="Refresh active battles">&#x21bb;</button>
+          </div>
+        </div>
+        <div id="battles-status" class="battles-status"></div>
+      </section>
+    </battles-config>
     <history-viewer>
       <label>
         <input type="checkbox" class="leaflet-control-layers-selector" id="history-viewer-checkbox"/> <span>History Viewer</span>

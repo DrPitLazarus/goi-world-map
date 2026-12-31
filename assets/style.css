@@ -1,6 +1,6 @@
 body {
   margin: 0;
-  font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
 }
 *,
 *::before,
@@ -144,4 +144,100 @@ history-viewer .history-loop-label {
 .history-shortcuts {
   font-size: 0.8em;
   color: #555;
+}
+
+/* Resource Markers (anchored at exact pin tip via 0x0 Leaflet DivIcon host) */
+.resource-marker-host {
+  background: transparent;
+  border: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.resource-marker {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 54px;
+  height: 64px;
+  transform: translateX(-50%) scale(var(--resource-marker-scale, 0.61));
+  transform-origin: 50% 100%;
+  pointer-events: auto;
+  cursor: pointer;
+  transition: filter 120ms ease;
+}
+
+.resource-marker:hover {
+  filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.75));
+}
+
+#map.painter-active .resource-marker {
+  pointer-events: none;
+}
+
+.resource-marker-shadow {
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 52px;
+  height: 64px;
+  opacity: 0.55;
+  z-index: 0;
+  pointer-events: none;
+  display: block;
+}
+
+.resource-marker-pill {
+  position: absolute;
+  top: 25px;
+  left: 27px;
+  transform: translateY(-50%);
+  height: 28px;
+  min-width: 54px;
+  padding: 0 10px 0 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #1c1a10;
+  border: 1.5px solid #000;
+  border-radius: 14px;
+  z-index: 1;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.45);
+}
+
+.resource-marker.pill-left .resource-marker-pill {
+  left: auto;
+  right: 27px;
+  padding: 0 28px 0 10px;
+}
+
+.resource-marker-count {
+  color: #fff;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.resource-marker-pin {
+  position: absolute;
+  inset: 0;
+  width: 54px;
+  height: 64px;
+  z-index: 2;
+  display: block;
+  pointer-events: none;
+}
+
+.resource-marker-symbol {
+  position: absolute;
+  left: 26.5px;
+  top: 25px;
+  width: 32px;
+  height: 32px;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  display: block;
+  pointer-events: none;
 }

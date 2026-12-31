@@ -9,8 +9,31 @@ import {
   createHistoryStore,
   isWarActive,
 } from "./history_store";
+import {
+  RESOURCE_NAMES,
+  computeResourceMarkerLayout,
+  computeResourceMarkerScale,
+  fetchWorldLocationResources,
+} from "./resource_markers";
 import assetMap from "../assets/map_compressed.png";
 import assetMonumentIcon from "../assets/monuments/monument-icon.png";
+import assetResourceMarker from "../assets/resources/marker.png";
+import assetResourceMarkerShadow from "../assets/resources/marker-shadow.png";
+import assetResourceMedicine from "../assets/resources/medicine.png";
+import assetResourceFarm from "../assets/resources/farm.png";
+import assetResourceLumber from "../assets/resources/lumber.png";
+import assetResourceMine from "../assets/resources/mine.png";
+import assetResourceOil from "../assets/resources/oil.png";
+import assetResourceWater from "../assets/resources/water.png";
+
+const RESOURCE_ICONS = {
+  WATER: assetResourceWater,
+  FARMS: assetResourceFarm,
+  MINE: assetResourceMine,
+  OIL: assetResourceOil,
+  LUMBER: assetResourceLumber,
+  MEDICINE: assetResourceMedicine,
+};
 
 // padding allows rendering outside of the visible area, preventing redraws when panning
 let theMap = L.map("map", {
@@ -20,11 +43,12 @@ let theMap = L.map("map", {
   inertia: true,
   maxBoundsViscosity: 1,
   maxZoom: 1,
-  minZoom: -1.5,
+  minZoom: -1,
   renderer: L.svg({ padding: 1 }),
+  wheelPxPerZoomLevel: 250,
   zoom: -0.5,
-  zoomDelta: 0.5,
-  zoomSnap: 0.5,
+  zoomDelta: 0.25,
+  zoomSnap: 0,
 });
 
 // uncomment to get mouse position in console
@@ -133,14 +157,25 @@ let overlayTerritory = L.featureGroup()
   })
   .addTo(theMap);
 let overlayCapitols = L.layerGroup().addTo(theMap);
+let overlayResources = L.featureGroup().addTo(theMap);
 // Didn't addTo(theMap) so it isn't enabled by default.
 let overlayMonuments = L.featureGroup();
 let overlayPathways = L.layerGroup();
+
+function updateResourceMarkerScale() {
+  let scale = computeResourceMarkerScale(theMap.getZoom());
+  theMap
+    .getContainer()
+    .style.setProperty("--resource-marker-scale", scale.toFixed(3));
+}
+theMap.on("zoom zoomend", updateResourceMarkerScale);
+updateResourceMarkerScale();
 
 let baseMaps = { "The Map": mapImage };
 let overlayMaps = {
   "Territory Bounds": overlayTerritory,
   "Capitol Markers": overlayCapitols,
+  "Resource Markers": overlayResources,
   "Monuments": overlayMonuments,
   "Pathways": overlayPathways,
 };
@@ -168,6 +203,7 @@ function createTerritoryBoundsPainterElement() {
   painterCheckbox.addEventListener("change", (e) => {
     painterEnabled = e.target.checked;
     overlayTerritory.setInteractive(painterEnabled);
+    theMap.getContainer().classList.toggle("painter-active", painterEnabled);
     painterDivSection.classList.toggle("hidden");
   });
   let painterPaints = document.querySelector("paints");
@@ -781,6 +817,7 @@ for (let [index, territory] of terrMeta.entries()) {
   // Add references to terrMeta.
   terrMeta[index].refBounds = territoryPolygon;
   terrMeta[index].refCapitolMarker = capitolMarker;
+  terrMeta[index].refResourceMarkers = [];
 }
 
 let monumentIcon = L.icon({
@@ -932,6 +969,92 @@ function createMonumentMarker(monumentData) {
     .addTo(overlayMonuments);
 }
 
+function createResourceMarkerIcon({ resource, count, pillSide = "right" }) {
+  let root = document.createElement("div");
+  root.className =
+    pillSide === "left" ? "resource-marker pill-left" : "resource-marker";
+
+  let pill = document.createElement("div");
+  pill.className = "resource-marker-pill";
+  let countSpan = document.createElement("span");
+  countSpan.className = "resource-marker-count";
+  countSpan.textContent = String(count);
+  pill.appendChild(countSpan);
+
+  let shadowImg = document.createElement("img");
+  shadowImg.className = "resource-marker-shadow";
+  shadowImg.src = assetResourceMarkerShadow;
+  shadowImg.alt = "";
+  shadowImg.draggable = false;
+
+  let pinImg = document.createElement("img");
+  pinImg.className = "resource-marker-pin";
+  pinImg.src = assetResourceMarker;
+  pinImg.alt = "";
+  pinImg.draggable = false;
+
+  let symbolImg = document.createElement("img");
+  symbolImg.className = "resource-marker-symbol";
+  symbolImg.src = RESOURCE_ICONS[resource] ?? assetResourceMedicine;
+  symbolImg.alt = RESOURCE_NAMES[resource] ?? resource;
+  symbolImg.draggable = false;
+
+  root.appendChild(shadowImg);
+  root.appendChild(pill);
+  root.appendChild(pinImg);
+  root.appendChild(symbolImg);
+
+  return L.divIcon({
+    className: "resource-marker-host",
+    iconSize: [0, 0],
+    iconAnchor: [0, 0],
+    html: root,
+  });
+}
+
+function createResourceMarker(coords, { territory, resource, count, pillSide }) {
+  let resourceName = RESOURCE_NAMES[resource] ?? resource;
+  let tooltipLabel = territory?.name
+    ? `${territory.name}: ${count} ${resourceName}`
+    : `${count} ${resourceName}`;
+
+  return L.marker(coords, {
+    icon: createResourceMarkerIcon({ resource, count, pillSide }),
+    riseOnHover: true,
+    riseOffset: 500,
+  })
+    .bindTooltip(tooltipLabel, {
+      direction: "top",
+      offset: [0, -34],
+    })
+    .addTo(overlayResources);
+}
+
+async function loadTerritoryResourcesFromApi() {
+  try {
+    let { byTerritoryId } = await fetchWorldLocationResources();
+    overlayResources.clearLayers();
+
+    let entries = [];
+    for (let territory of terrMeta) {
+      territory.refResourceMarkers = [];
+      let resources = byTerritoryId.get(territory.id) ?? [];
+      territory.resources = resources;
+      if (resources.length > 0) {
+        entries.push({ territory, resources });
+      }
+    }
+
+    let layout = computeResourceMarkerLayout(entries);
+    for (let item of layout) {
+      let marker = createResourceMarker(item.coords, item);
+      item.territory.refResourceMarkers.push(marker);
+    }
+  } catch (err) {
+    console.error("Failed to fetch territory resources:", err);
+  }
+}
+
 function updateAllianceModePaint() {
   let applyButton = document.querySelector("#alliance-apply");
   let clickEvent = new Event("click");
@@ -950,5 +1073,8 @@ function colorToFactionId(color) {
 }
 
 // run once
-await paintTerritoriesFromApi();
+await Promise.all([
+  paintTerritoriesFromApi(),
+  loadTerritoryResourcesFromApi(),
+]);
 updateAllianceModeStatus();

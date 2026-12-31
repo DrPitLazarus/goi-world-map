@@ -15,6 +15,10 @@ import {
   computeResourceMarkerScale,
   fetchWorldLocationResources,
 } from "./resource_markers";
+import {
+  findMatchHighlightRange,
+  searchTerritories,
+} from "./territory_search";
 import assetMap from "../assets/map_compressed.png";
 import assetMonumentIcon from "../assets/monuments/monument-icon.png";
 import assetResourceMarker from "../assets/resources/marker.png";
@@ -158,6 +162,7 @@ let overlayTerritory = L.featureGroup()
   .addTo(theMap);
 let overlayCapitols = L.layerGroup().addTo(theMap);
 let overlayResources = L.featureGroup().addTo(theMap);
+let overlayHighlight = L.layerGroup().addTo(theMap);
 // Didn't addTo(theMap) so it isn't enabled by default.
 let overlayMonuments = L.featureGroup();
 let overlayPathways = L.layerGroup();
@@ -785,6 +790,406 @@ let layerControl = new L.Control.Layers.Custom(baseMaps, overlayMaps, {
   collapsed: true,
   hideSingleBase: true,
 }).addTo(theMap);
+
+function formatTerritoryResourcesLabel(territory) {
+  if (!Array.isArray(territory.resources) || territory.resources.length === 0) {
+    return "";
+  }
+  return territory.resources
+    .map((r) => `${r.count} ${RESOURCE_NAMES[r.resource] ?? r.resource}`)
+    .join(", ");
+}
+
+function createHighlightedNameNode(name, query) {
+  let fragment = document.createDocumentFragment();
+  let range = findMatchHighlightRange(name, query);
+  if (!range) {
+    fragment.appendChild(document.createTextNode(name));
+    return fragment;
+  }
+  let [start, end] = range;
+  if (start > 0) {
+    fragment.appendChild(document.createTextNode(name.slice(0, start)));
+  }
+  let mark = document.createElement("mark");
+  mark.textContent = name.slice(start, end);
+  fragment.appendChild(mark);
+  if (end < name.length) {
+    fragment.appendChild(document.createTextNode(name.slice(end)));
+  }
+  return fragment;
+}
+
+function buildTerritoryPopupContent(territory) {
+  let root = document.createElement("div");
+  root.className = "territory-popup";
+
+  let title = document.createElement("div");
+  title.className = "territory-popup-title";
+  title.textContent = territory.name;
+  root.appendChild(title);
+
+  let factionId = territory.lastFaction ?? 0;
+  let faction =
+    factions.find((f) => f.id === factionId) ??
+    factions[0];
+  let displayColor =
+    territory.refBounds?.options?.color ?? faction.color ?? PAINTER_COLOR_UNCLAIMED;
+
+  let ownerRow = document.createElement("div");
+  ownerRow.className = "territory-popup-owner";
+  let swatch = document.createElement("span");
+  swatch.className = "territory-search-swatch";
+  swatch.style.backgroundColor = displayColor;
+  let ownerLabel = document.createElement("span");
+  ownerLabel.textContent = faction.name;
+  ownerRow.appendChild(swatch);
+  ownerRow.appendChild(ownerLabel);
+  root.appendChild(ownerRow);
+
+  let resText = formatTerritoryResourcesLabel(territory);
+  if (resText) {
+    let resDiv = document.createElement("div");
+    resDiv.className = "territory-popup-resources";
+    resDiv.textContent = `Resources: ${resText}`;
+    root.appendChild(resDiv);
+  }
+
+  return root;
+}
+
+let highlightedTerritoryPopup = null;
+let onHighlightCleared = () => {};
+
+function clearTerritoryHighlight() {
+  overlayHighlight.clearLayers();
+  if (highlightedTerritoryPopup) {
+    let popupToClose = highlightedTerritoryPopup;
+    highlightedTerritoryPopup = null;
+    theMap.closePopup(popupToClose);
+  }
+  onHighlightCleared();
+}
+
+function locateTerritory(territory) {
+  if (!territory) return;
+  clearTerritoryHighlight();
+
+  let boundsCoords = terrBounds[territory.boundsIndex]?.[1];
+  if (boundsCoords) {
+    L.polygon(boundsCoords, {
+      color: "#ffe066",
+      weight: 3,
+      fillColor: "#ffe066",
+      fillOpacity: 0.22,
+      interactive: false,
+      className: "territory-highlight-polygon",
+    }).addTo(overlayHighlight);
+  }
+
+  L.circleMarker(territory.capitol, {
+    radius: 11,
+    color: "#ffffff",
+    weight: 2.5,
+    fillColor: "#ffe066",
+    fillOpacity: 0.35,
+    interactive: false,
+    className: "territory-highlight-ring",
+  }).addTo(overlayHighlight);
+
+  // Use setView instead of flyTo so Leaflet clamps the destination inside maxBounds
+  // before animating (preventing bounce-back on territories near map edges).
+  let targetZoom = Math.max(theMap.getZoom(), 0.25);
+  theMap.setView(territory.capitol, targetZoom, {
+    animate: true,
+    duration: 0.45,
+  });
+
+  let popup = L.popup({
+    offset: [0, -10],
+    autoPan: false,
+  })
+    .setLatLng(territory.capitol)
+    .setContent(buildTerritoryPopupContent(territory))
+    .openOn(theMap);
+
+  highlightedTerritoryPopup = popup;
+  popup.once("remove", () => {
+    if (highlightedTerritoryPopup === popup) {
+      highlightedTerritoryPopup = null;
+      overlayHighlight.clearLayers();
+      onHighlightCleared();
+    }
+  });
+}
+
+L.Control.TerritorySearch = L.Control.extend({
+  options: {
+    position: "topleft",
+  },
+  onAdd: function () {
+    let container = L.DomUtil.create("div", "territory-search-control");
+    L.DomEvent.disableClickPropagation(container);
+    L.DomEvent.disableScrollPropagation(container);
+    L.DomEvent.on(container, "click", L.DomEvent.stopPropagation);
+
+    let inputWrap = L.DomUtil.create("div", "territory-search-input-wrap", container);
+
+    let toggleBtn = L.DomUtil.create("button", "territory-search-toggle", inputWrap);
+    toggleBtn.type = "button";
+    toggleBtn.title = "Find territory (/)";
+    toggleBtn.setAttribute("aria-label", "Find territory");
+    toggleBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
+
+    let input = L.DomUtil.create("input", "territory-search-input", inputWrap);
+    input.type = "text";
+    input.placeholder = "Find territory... (/)";
+    input.setAttribute("aria-label", "Find territory by name");
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("spellcheck", "false");
+
+    let clearBtn = L.DomUtil.create("button", "territory-search-clear hidden", inputWrap);
+    clearBtn.type = "button";
+    clearBtn.title = "Clear search and highlight";
+    clearBtn.setAttribute("aria-label", "Clear search");
+    clearBtn.textContent = "\u00D7";
+
+    let resultsList = L.DomUtil.create("ul", "territory-search-results hidden", container);
+    resultsList.setAttribute("role", "listbox");
+
+    let matches = [];
+    let activeIndex = -1;
+    let isOpen = false;
+    let isHovered = false;
+
+    function updateControlVisualState() {
+      let hasHighlight = highlightedTerritoryPopup !== null;
+      let showClear = input.value.length > 0 || hasHighlight;
+      clearBtn.classList.toggle("hidden", !showClear);
+      container.classList.toggle("has-highlight", hasHighlight);
+    }
+
+    onHighlightCleared = updateControlVisualState;
+
+    function expand() {
+      container.classList.add("expanded");
+    }
+
+    function collapseIfIdle() {
+      if (isHovered || isOpen || document.activeElement === input) return;
+      container.classList.remove("expanded");
+    }
+
+    function closeDropdown() {
+      isOpen = false;
+      activeIndex = -1;
+      resultsList.classList.add("hidden");
+    }
+
+    function setActiveIndex(nextIndex) {
+      let items = resultsList.querySelectorAll(".territory-search-item");
+      if (items.length === 0) {
+        activeIndex = -1;
+        return;
+      }
+      activeIndex = ((nextIndex % items.length) + items.length) % items.length;
+      items.forEach((el, idx) => {
+        el.classList.toggle("active", idx === activeIndex);
+        el.setAttribute("aria-selected", String(idx === activeIndex));
+      });
+      items[activeIndex].scrollIntoView({ block: "nearest" });
+    }
+
+    function selectTerritory(territory) {
+      input.value = territory.name;
+      closeDropdown();
+      locateTerritory(territory);
+      updateControlVisualState();
+      input.blur();
+      isHovered = false;
+      collapseIfIdle();
+    }
+
+    function renderResults() {
+      let query = input.value;
+      matches = searchTerritories(terrMeta, query);
+      activeIndex = matches.length > 0 && query.trim() !== "" ? 0 : -1;
+
+      let fragment = document.createDocumentFragment();
+      if (matches.length === 0) {
+        let empty = document.createElement("li");
+        empty.className = "territory-search-empty";
+        empty.textContent = "No matching territories";
+        fragment.appendChild(empty);
+      } else {
+        matches.forEach((territory, idx) => {
+          let li = document.createElement("li");
+          li.className = "territory-search-item";
+          if (idx === activeIndex) li.classList.add("active");
+          li.setAttribute("role", "option");
+          li.setAttribute("aria-selected", String(idx === activeIndex));
+
+          let swatch = document.createElement("span");
+          swatch.className = "territory-search-swatch";
+          let ownerColor =
+            territory.refBounds?.options?.color ??
+            factions.find((f) => f.id === territory.lastFaction)?.color ??
+            PAINTER_COLOR_UNCLAIMED;
+          swatch.style.backgroundColor = ownerColor;
+          li.appendChild(swatch);
+
+          let nameSpan = document.createElement("span");
+          nameSpan.className = "territory-search-name";
+          nameSpan.appendChild(createHighlightedNameNode(territory.name, query));
+          li.appendChild(nameSpan);
+
+          let resText = formatTerritoryResourcesLabel(territory);
+          if (resText) {
+            let metaSpan = document.createElement("span");
+            metaSpan.className = "territory-search-meta";
+            metaSpan.textContent = resText;
+            li.appendChild(metaSpan);
+          }
+
+          // Keep mousedown from blurring input or reaching the map, and perform
+          // selection on click so the click event never falls through to #map
+          // and immediately closes the newly opened popup.
+          li.addEventListener("mousedown", (e) => {
+            L.DomEvent.stop(e);
+          });
+          li.addEventListener("click", (e) => {
+            L.DomEvent.stop(e);
+            selectTerritory(territory);
+          });
+
+          fragment.appendChild(li);
+        });
+      }
+
+      resultsList.replaceChildren(fragment);
+      isOpen = true;
+      expand();
+      resultsList.classList.remove("hidden");
+      updateControlVisualState();
+    }
+
+    container.addEventListener("mouseenter", () => {
+      isHovered = true;
+      expand();
+    });
+
+    container.addEventListener("mouseleave", () => {
+      isHovered = false;
+      collapseIfIdle();
+    });
+
+    toggleBtn.addEventListener("mousedown", (e) => {
+      L.DomEvent.stop(e);
+    });
+    toggleBtn.addEventListener("click", (e) => {
+      L.DomEvent.stop(e);
+      expand();
+      input.focus();
+      input.select();
+    });
+
+    input.addEventListener("focus", () => {
+      expand();
+      renderResults();
+    });
+
+    input.addEventListener("blur", () => {
+      window.setTimeout(() => {
+        if (document.activeElement !== input && !container.contains(document.activeElement)) {
+          closeDropdown();
+          collapseIfIdle();
+        }
+      }, 0);
+    });
+
+    input.addEventListener("input", () => {
+      renderResults();
+    });
+
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (!isOpen) renderResults();
+        else setActiveIndex(activeIndex + 1);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (!isOpen) renderResults();
+        else setActiveIndex(activeIndex <= 0 ? matches.length - 1 : activeIndex - 1);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        if (!isOpen) renderResults();
+        if (matches.length > 0) {
+          let chosen = matches[activeIndex >= 0 ? activeIndex : 0];
+          selectTerritory(chosen);
+        }
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        if (isOpen) {
+          closeDropdown();
+          input.blur();
+          isHovered = false;
+          collapseIfIdle();
+        } else {
+          input.value = "";
+          clearTerritoryHighlight();
+          updateControlVisualState();
+          isHovered = false;
+          collapseIfIdle();
+        }
+      }
+    });
+
+    clearBtn.addEventListener("mousedown", (e) => {
+      L.DomEvent.stop(e);
+    });
+    clearBtn.addEventListener("click", (e) => {
+      L.DomEvent.stop(e);
+      input.value = "";
+      closeDropdown();
+      clearTerritoryHighlight();
+      updateControlVisualState();
+      input.focus();
+    });
+
+    document.addEventListener("mousedown", (e) => {
+      if (!container.contains(e.target)) {
+        if (isOpen) closeDropdown();
+        isHovered = false;
+        if (document.activeElement === input) input.blur();
+        collapseIfIdle();
+      }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && highlightedTerritoryPopup !== null && !isOpen) {
+        clearTerritoryHighlight();
+        return;
+      }
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+      let target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        target.closest("input, select, textarea, [contenteditable='true']")
+      ) {
+        return;
+      }
+      e.preventDefault();
+      expand();
+      input.focus();
+      input.select();
+    });
+
+    return container;
+  },
+});
+
+new L.Control.TerritorySearch().addTo(theMap);
 
 // Import data into the overlays.
 for (let [index, territory] of terrMeta.entries()) {

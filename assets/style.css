@@ -241,3 +241,226 @@ history-viewer .history-loop-label {
   display: block;
   pointer-events: none;
 }
+
+/* Territory Search Control (collapsible icon -> search bar) */
+.territory-search-control {
+  width: 34px;
+  min-height: 34px;
+  background: #fff;
+  border: 2px solid rgba(0, 0, 0, 0.25);
+  background-clip: padding-box;
+  border-radius: 5px;
+  font-size: 13px;
+  color: #222;
+  user-select: none;
+  overflow: hidden;
+  transition: width 160ms ease;
+}
+
+.territory-search-control.expanded {
+  width: min(244px, calc(100vw - 88px));
+  overflow: visible;
+}
+
+.territory-search-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 30px;
+}
+
+.territory-search-toggle {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  color: #333;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.territory-search-toggle:hover {
+  color: #000;
+}
+
+.territory-search-toggle svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+.territory-search-control.has-highlight:not(.expanded) .territory-search-toggle::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e6a700;
+  border: 1px solid #fff;
+}
+
+.territory-search-input {
+  width: 0;
+  min-width: 0;
+  opacity: 0;
+  pointer-events: none;
+  border: 0;
+  padding: 0;
+  font-size: 13px;
+  font-family: inherit;
+  color: #222;
+  background: transparent;
+  outline: none;
+}
+
+.territory-search-control.expanded .territory-search-input {
+  flex: 1;
+  width: auto;
+  opacity: 1;
+  pointer-events: auto;
+  padding: 5px 26px 5px 2px;
+}
+
+.territory-search-input::placeholder {
+  color: #777;
+}
+
+.territory-search-clear {
+  position: absolute;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #666;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.territory-search-clear:hover {
+  background: rgba(0, 0, 0, 0.08);
+  color: #111;
+}
+
+.territory-search-clear.hidden,
+.territory-search-control:not(.expanded) .territory-search-clear {
+  display: none;
+}
+
+.territory-search-results {
+  list-style: none;
+  margin: 0;
+  padding: 3px 0;
+  border-top: 1px solid #ddd;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.territory-search-results.hidden {
+  display: none;
+}
+
+.territory-search-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  cursor: pointer;
+}
+
+.territory-search-item:hover,
+.territory-search-item.active {
+  background: #e9f2ff;
+}
+
+.territory-search-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 1px solid rgba(0, 0, 0, 0.35);
+}
+
+.territory-search-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.territory-search-name mark {
+  background: #ffe58f;
+  color: inherit;
+  padding: 0;
+  border-radius: 2px;
+  font-weight: 600;
+}
+
+.territory-search-meta {
+  font-size: 11px;
+  color: #666;
+  flex-shrink: 0;
+}
+
+.territory-search-empty {
+  padding: 7px 10px;
+  color: #666;
+  font-style: italic;
+}
+
+/* Territory Locate Highlight & Popup */
+@keyframes territory-highlight-pulse {
+  0%,
+  100% {
+    stroke-opacity: 1;
+    fill-opacity: 0.25;
+  }
+  50% {
+    stroke-opacity: 0.45;
+    fill-opacity: 0.08;
+  }
+}
+
+.territory-highlight-polygon {
+  animation: territory-highlight-pulse 1.6s ease-in-out infinite;
+}
+
+.territory-highlight-ring {
+  animation: territory-highlight-pulse 1.6s ease-in-out infinite;
+}
+
+.territory-popup {
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.territory-popup-title {
+  font-weight: 700;
+  font-size: 14px;
+  margin-bottom: 3px;
+}
+
+.territory-popup-owner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.territory-popup-resources {
+  margin-top: 3px;
+  color: #444;
+}
